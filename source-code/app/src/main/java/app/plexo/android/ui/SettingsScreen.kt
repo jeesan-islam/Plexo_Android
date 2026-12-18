@@ -23,6 +23,9 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.plexo.android.ThemeMode
 import app.plexo.android.ThemeSettings
+import app.plexo.android.adblock.AdBlockSettings
+import app.plexo.android.adblock.AdBlocker
+import androidx.compose.material3.TextButton
 import app.plexo.android.download.QueueSettings
 import app.plexo.android.network.NetworkSettings
 import app.plexo.android.network.Transport
@@ -38,6 +41,7 @@ fun SettingsScreen() {
     ) {
         Text("Settings", style = MaterialTheme.typography.headlineMedium)
         NetworkSettingsSection()
+        AdBlockSection()
         QueueSection()
         ThemeSection()
     }
@@ -110,5 +114,28 @@ private fun ThemeSection() {
             }
             Switch(checked = pureBlack, onCheckedChange = ThemeSettings::setPureBlack, enabled = current != ThemeMode.LIGHT)
         }
+    }
+}
+
+/** Turns the browser's ad blocker on or off, and says where its filter lists come from. */
+@Composable
+private fun AdBlockSection() {
+    val enabled by AdBlockSettings.enabled.collectAsStateWithLifecycle()
+    val status by AdBlocker.status.collectAsStateWithLifecycle()
+    SettingsCard("Ad blocker") {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Block ads and trackers in the browser")
+                Text("If a site doesn't work, turn it off for that site from the browser's Ads button.", style = MaterialTheme.typography.bodySmall)
+            }
+            Switch(checked = enabled, onCheckedChange = AdBlockSettings::setEnabled)
+        }
+        Text(status, style = MaterialTheme.typography.bodySmall)
+        TextButton(onClick = { AdBlocker.updateNow() }, enabled = enabled) { Text("Update lists now") }
+        Text(
+            "Filter lists, downloaded from their publishers: " +
+                AdBlocker.LISTS.joinToString("; ") { "${it.name} (${it.license})" } + ".",
+            style = MaterialTheme.typography.bodySmall,
+        )
     }
 }

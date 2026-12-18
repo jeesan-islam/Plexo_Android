@@ -57,6 +57,7 @@ import app.plexo.android.download.LinkResolver
 import app.plexo.android.download.Probe
 import app.plexo.android.download.SaveSettings
 import app.plexo.android.download.Storage
+import app.plexo.android.adblock.AdBlocker
 import app.plexo.android.network.NetworkSettings
 import app.plexo.android.service.DownloadService
 import app.plexo.android.ui.AddLinkSheet
@@ -78,6 +79,7 @@ class MainActivity : ComponentActivity() {
         DownloadManager.init(this)
         if (savedInstanceState == null) IncomingLinks.offer(intent) // not again after a rotation
         ThemeSettings.init(this)
+        AdBlocker.init(this)
         setContent {
             val mode by ThemeSettings.mode.collectAsStateWithLifecycle()
             val dark = when (mode) {

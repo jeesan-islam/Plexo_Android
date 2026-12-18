@@ -3,12 +3,15 @@ package app.plexo.android
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
+import android.os.Handler
+import android.os.Looper
 import android.os.Message
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.MimeTypeMap
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -62,6 +65,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.LifecycleStartEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
+import app.plexo.android.adblock.AdBlockSettings
+import app.plexo.android.adblock.AdBlocker
+import app.plexo.android.adblock.PageContext
 import app.plexo.android.download.Probe
 
 /** A download the browser caught: the file's address plus the headers that make it work (login cookies). */
@@ -74,6 +83,8 @@ class BrowserState {
     var progress by mutableIntStateOf(100)
     var canGoBack by mutableStateOf(false)
     var canGoForward by mutableStateOf(false)
+    /** Requests the ad blocker stopped on the current page. */
+    var blocked by mutableIntStateOf(0)
 
     /** A short name for the tab strip. */
     val label: String
@@ -92,6 +103,7 @@ class BrowserTabs(private val context: Context, private val onCaught: (CaughtDow
     val active: BrowserTab get() = tabs[current.coerceIn(0, tabs.lastIndex)]
 
     private var showing = false
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     /** A web view is heavy, so the first tab is made when the browser is first shown. */
     fun openHome() {
@@ -109,7 +121,8 @@ class BrowserTabs(private val context: Context, private val onCaught: (CaughtDow
     /** Opens [url] in a new tab and shows it. A null url leaves the tab for the caller to fill (pop-ups). */
     fun open(url: String?): BrowserTab {
         val state = BrowserState()
-        val tab = BrowserTab(createWebView(state), state)
+        val page = PageContext { count -> mainHandler.post { state.blocked = count } }
+        val tab = BrowserTab(createWebView(state, page), state)
         tabs.add(tab)
         current = tabs.lastIndex
         if (showing) tab.webView.resumeTimers() // may still be paused from an earlier set of tabs
@@ -145,7 +158,7 @@ class BrowserTabs(private val context: Context, private val onCaught: (CaughtDow
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    private fun createWebView(state: BrowserState): WebView = WebView(context).apply {
+    private fun createWebView(state: BrowserState, page: PageContext): WebView = WebView(context).apply {
         settings.javaScriptEnabled = true
         settings.domStorageEnabled = true
         settings.allowFileAccess = false
@@ -161,7 +174,19 @@ class BrowserTabs(private val context: Context, private val onCaught: (CaughtDow
             state.canGoBack = view.canGoBack()
             state.canGoForward = view.canGoForward()
         }
+        // Hiding ad elements: a script at the start of each page asks the app which elements to hide.
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT) &&
+            WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
+        ) {
+            WebViewCompat.addWebMessageListener(this, "plexoAB", setOf("*")) { _, message, sourceOrigin, isMainFrame, reply ->
+                if (isMainFrame) AdBlocker.onPageMessage(message.data, sourceOrigin.host)?.let { reply.postMessage(it) }
+            }
+            WebViewCompat.addDocumentStartJavaScript(this, AdBlocker.PAGE_SCRIPT, setOf("*"))
+        }
         webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
+                AdBlocker.intercept(request, page)
+
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 val scheme = request.url.scheme
                 return scheme != "http" && scheme != "https" // don't launch other apps from web pages
@@ -283,6 +308,7 @@ fun BrowserScreen(browser: BrowserTabs, active: Boolean) {
                 Icon(Icons.AutoMirrored.Filled.ArrowForward, "Forward")
             }
             IconButton(onClick = { tab.webView.loadUrl(HOME) }) { Icon(Icons.Filled.Home, "Home") }
+            AdBlockButton(state.address, state.blocked) { tab.webView.reload() }
         }
         if (state.progress in 1..99) {
             LinearProgressIndicator(progress = { state.progress / 100f }, modifier = Modifier.fillMaxWidth())
@@ -312,5 +338,32 @@ fun addressFor(input: String): String {
         text.startsWith("http://") || text.startsWith("https://") -> text
         text.contains(' ') || !text.contains('.') -> "https://duckduckgo.com/?q=" + java.net.URLEncoder.encode(text, "UTF-8")
         else -> "https://$text"
+    }
+}
+
+/** Shows how many ads were stopped on this page, and lets the user turn blocking off for a site that doesn't work. */
+@Composable
+private fun AdBlockButton(address: String, blocked: Int, onChanged: () -> Unit) {
+    val enabled by AdBlockSettings.enabled.collectAsStateWithLifecycle()
+    val offSites by AdBlockSettings.offSites.collectAsStateWithLifecycle()
+    val host = remember(address) { runCatching { android.net.Uri.parse(address).host }.getOrNull() }
+    val siteOff = host != null && offSites.any { host == it || host.endsWith(".$it") }
+    var open by remember { mutableStateOf(false) }
+    Box {
+        TextButton(onClick = { open = true }) { Text(if (!enabled || siteOff) "Ads: off" else "Ads blocked: $blocked") }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            if (!enabled) {
+                DropdownMenuItem(text = { Text("Ad blocker is off in Settings") }, onClick = { open = false })
+            } else if (host != null) {
+                DropdownMenuItem(
+                    text = { Text(if (siteOff) "Turn on for $host" else "Turn off for $host") },
+                    onClick = {
+                        AdBlockSettings.setSiteOff(host, !siteOff)
+                        open = false
+                        onChanged()
+                    },
+                )
+            }
+        }
     }
 }
